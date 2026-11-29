@@ -1,3 +1,5 @@
+export const dynamic = 'force-dynamic'
+
 import { NextRequest, NextResponse } from 'next/server'
 import { runOverdueEscalation } from '@/lib/overdue-escalation'
 import { getAuthUser } from '@/lib/auth-middleware'

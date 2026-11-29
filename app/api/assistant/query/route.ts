@@ -1,3 +1,5 @@
+export const dynamic = 'force-dynamic'
+
 import { NextRequest, NextResponse } from 'next/server'
 import { getAuthUser, hasRole } from '@/lib/auth-middleware'
 import { prisma } from '@/lib/prisma'
