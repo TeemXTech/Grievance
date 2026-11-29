@@ -1,6 +1,14 @@
 FROM node:18-alpine AS base
 
-FROM base AS deps
+# All deps (including devDependencies) — needed for prisma generate + next build
+FROM base AS deps-all
+RUN apk add --no-cache libc6-compat
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci --legacy-peer-deps
+
+# Prod-only deps — used in final runner image
+FROM base AS deps-prod
 RUN apk add --no-cache libc6-compat
 WORKDIR /app
 COPY package*.json ./
@@ -8,7 +16,7 @@ RUN npm ci --legacy-peer-deps --omit=dev
 
 FROM base AS builder
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
+COPY --from=deps-all /app/node_modules ./node_modules
 COPY . .
 RUN node_modules/.bin/prisma generate
 RUN npm run build
