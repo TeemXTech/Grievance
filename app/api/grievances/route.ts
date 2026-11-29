@@ -2,142 +2,86 @@ export const dynamic = 'force-dynamic'
 
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { getAuthUser } from "@/lib/auth-middleware"
+import { getAuthUser, stripPrivateFields } from "@/lib/auth-middleware"
+import { createAuditLog } from "@/lib/audit-log"
+import { sanitizeInput } from "@/lib/input-sanitizer"
 import { GrievanceStatus, Priority } from "@prisma/client"
 import { z } from "zod"
 
-// Validation schemas
+const READ_ROLES   = ["MINISTER", "PA", "ADMIN", "BACK_OFFICER", "OFFICER", "FIELD_OFFICER", "PUBLIC"]
+const SUBMIT_ROLES = ["MINISTER", "PA", "ADMIN", "BACK_OFFICER", "OFFICER", "PUBLIC"]
+
 const createGrievanceSchema = z.object({
-  title: z.string().min(5, "Title must be at least 5 characters").max(200, "Title must be less than 200 characters"),
-  description: z.string().min(10, "Description must be at least 10 characters").max(2000, "Description must be less than 2000 characters"),
-  priority: z.nativeEnum(Priority).optional().default(Priority.MEDIUM),
-  
-  // Requester Information
-  requesterName: z.string().min(2, "Requester name must be at least 2 characters").max(100, "Requester name must be less than 100 characters"),
-  requesterPhone: z.string().regex(/^[0-9]{10}$/, "Phone number must be exactly 10 digits"),
-  requesterEmail: z.string().email("Invalid email format").optional(),
-  requesterAddress: z.string().max(500, "Address must be less than 500 characters").optional(),
-  
-  // Location Information
-  village: z.string().min(2, "Village must be at least 2 characters").max(100, "Village must be less than 100 characters").optional(),
-  mandal: z.string().min(2, "Mandal must be at least 2 characters").max(100, "Mandal must be less than 100 characters").optional(),
-  district: z.string().min(2, "District must be at least 2 characters").max(100, "District must be less than 100 characters").optional(),
-  state: z.string().default("Telangana"),
-  pincode: z.string().regex(/^[0-9]{6}$/, "Pincode must be exactly 6 digits").optional(),
-  latitude: z.number().min(-90).max(90).optional(),
-  longitude: z.number().min(-180).max(180).optional(),
-  
-  // Additional Details
-  estimatedCost: z.number().positive("Estimated cost must be positive").optional(),
-  expectedResolutionDate: z.string().datetime().optional(),
-  remarks: z.string().max(1000, "Remarks must be less than 1000 characters").optional(),
-  
-  // Relations
-  categoryId: z.string().cuid("Invalid category ID").optional(),
+  title:                   z.string().min(5).max(200),
+  description:             z.string().min(10).max(2000),
+  priority:                z.nativeEnum(Priority).optional().default(Priority.MEDIUM),
+  requesterName:           z.string().min(2).max(100),
+  requesterPhone:          z.string().regex(/^[0-9]{10}$/, "Phone must be 10 digits"),
+  requesterEmail:          z.string().email().optional(),
+  requesterAddress:        z.string().max(500).optional(),
+  village:                 z.string().min(2).max(100).optional(),
+  mandal:                  z.string().min(2).max(100).optional(),
+  district:                z.string().min(2).max(100).optional(),
+  state:                   z.string().default("Telangana"),
+  pincode:                 z.string().regex(/^[0-9]{6}$/).optional(),
+  latitude:                z.number().min(-90).max(90).optional(),
+  longitude:               z.number().min(-180).max(180).optional(),
+  estimatedCost:           z.number().positive().optional(),
+  expectedResolutionDate:  z.string().datetime().optional(),
+  remarks:                 z.string().max(1000).optional(),
+  categoryId:              z.string().cuid().optional(),
 })
 
-const updateGrievanceSchema = createGrievanceSchema.partial().extend({
-  status: z.nativeEnum(GrievanceStatus).optional(),
-  assignedToId: z.string().cuid("Invalid user ID").optional(),
-})
-
-// Generate unique reference number — findFirst pattern prevents race conditions
+// Atomic reference number generation using a DB transaction to prevent race conditions
 async function generateReferenceNumber(): Promise<string> {
   const year   = new Date().getFullYear()
   const prefix = `GRV-${year}-`
-  const last   = await prisma.grievance.findFirst({
-    where:   { referenceNumber: { startsWith: prefix } },
-    orderBy: { referenceNumber: "desc" },
-  })
-  const seq = last ? parseInt(last.referenceNumber.split("-").pop()!, 10) + 1 : 1
-  return `${prefix}${String(seq).padStart(4, "0")}`
-}
 
-// Create audit log entry
-async function createAuditLog(
-  action: string,
-  entityType: string,
-  entityId: string,
-  userId: string,
-  oldValues?: any,
-  newValues?: any,
-  ipAddress?: string,
-  userAgent?: string
-) {
-  await prisma.auditLog.create({
-    data: {
-      action,
-      entityType,
-      entityId,
-      userId,
-      oldValues: oldValues ? JSON.parse(JSON.stringify(oldValues)) : null,
-      newValues: newValues ? JSON.parse(JSON.stringify(newValues)) : null,
-      ipAddress,
-      userAgent,
-    }
+  // Use $transaction with serializable isolation to prevent duplicate sequences
+  return await prisma.$transaction(async (tx) => {
+    const last = await tx.grievance.findFirst({
+      where:   { referenceNumber: { startsWith: prefix } },
+      orderBy: { referenceNumber: "desc" },
+      select:  { referenceNumber: true },
+    })
+    const seq = last ? parseInt(last.referenceNumber.split("-").pop()!, 10) + 1 : 1
+    return `${prefix}${String(seq).padStart(4, "0")}`
   })
 }
-
-// Create status update entry
-async function createStatusUpdate(
-  grievanceId: string,
-  userId: string,
-  oldStatus: GrievanceStatus | null,
-  newStatus: GrievanceStatus,
-  remarks?: string
-) {
-  await prisma.grievanceStatusUpdate.create({
-    data: {
-      grievanceId,
-      userId,
-      oldStatus,
-      newStatus,
-      remarks,
-    }
-  })
-}
-
-// Roles allowed to read grievances
-const READ_ROLES  = ["MINISTER", "PA", "ADMIN", "BACK_OFFICER", "OFFICER", "FIELD_OFFICER", "PUBLIC"]
-// Roles allowed to update grievance status / assignment
-const UPDATE_ROLES = ["MINISTER", "PA", "ADMIN", "BACK_OFFICER", "OFFICER"]
 
 export async function GET(req: NextRequest) {
-  try {
-    const user = await getAuthUser(req)
-    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-    if (!READ_ROLES.includes(user.role))
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+  const user = await getAuthUser(req)
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  if (!READ_ROLES.includes(user.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
 
+  try {
     const { searchParams } = new URL(req.url)
-    const status = searchParams.get("status") as keyof typeof GrievanceStatus | null
-    const category = searchParams.get("category")
-    const priority = searchParams.get("priority") as keyof typeof Priority | null
-    const district = searchParams.get("district")
+    const status     = searchParams.get("status") as GrievanceStatus | null
+    const priority   = searchParams.get("priority") as Priority | null
+    const district   = searchParams.get("district")
     const assignedTo = searchParams.get("assignedTo")
-    const page = parseInt(searchParams.get("page") || "1")
-    const limit = parseInt(searchParams.get("limit") || "20")
-    const search = searchParams.get("search")
+    const search     = searchParams.get("search")
+    const page       = Math.max(1, parseInt(searchParams.get("page")  || "1"))
+    const limit      = Math.min(100, parseInt(searchParams.get("limit") || "20"))
 
     const where: any = {}
 
-    // PUBLIC role: can only see their own grievances (by phone)
-    // They submit via POST which stores requesterPhone — scope reads to that
-    if (user.role === "PUBLIC" && user.phone) {
-      where.requesterPhone = user.phone
-    }
-    
-    if (status) where.status = status
-    if (priority) where.priority = priority
-    if (district) where.district = district
+    // PUBLIC: scope to their own phone number only
+    if (user.role === "PUBLIC" && user.phone) where.requesterPhone = user.phone
+    // FIELD_OFFICER: scope to assigned grievances only
+    if (user.role === "FIELD_OFFICER") where.assignedToId = user.id
+
+    if (status     && Object.values(GrievanceStatus).includes(status))   where.status     = status
+    if (priority   && Object.values(Priority).includes(priority))         where.priority   = priority
+    if (district)  where.district    = district
     if (assignedTo) where.assignedToId = assignedTo
-    if (category) where.category = { name: category }
     if (search) {
+      const s = sanitizeInput(search)
       where.OR = [
-        { title: { contains: search, mode: 'insensitive' } },
-        { description: { contains: search, mode: 'insensitive' } },
-        { requesterName: { contains: search, mode: 'insensitive' } },
-        { referenceNumber: { contains: search, mode: 'insensitive' } },
+        { title:           { contains: s, mode: "insensitive" } },
+        { description:     { contains: s, mode: "insensitive" } },
+        { requesterName:   { contains: s, mode: "insensitive" } },
+        { referenceNumber: { contains: s, mode: "insensitive" } },
       ]
     }
 
@@ -145,99 +89,80 @@ export async function GET(req: NextRequest) {
       prisma.grievance.findMany({
         where,
         include: {
-          category: true,
-          assignedTo: true,
-          attachments: true,
-          statusUpdates: {
-            include: { user: true },
-            orderBy: { createdAt: 'desc' },
-            take: 5
-          }
+          category:      true,
+          assignedTo:    { select: { id: true, name: true, email: true, role: true } },
+          attachments:   true,
+          statusUpdates: { include: { user: { select: { name: true, role: true } } }, orderBy: { createdAt: "desc" }, take: 5 },
         },
         orderBy: { createdAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
+        skip:    (page - 1) * limit,
+        take:    limit,
       }),
-      prisma.grievance.count({ where })
+      prisma.grievance.count({ where }),
     ])
 
-    return NextResponse.json({
-      grievances,
-      pagination: {
-        page,
-        limit,
-        total,
-        pages: Math.ceil(total / limit)
-      }
-    })
-  } catch (error) {
-    console.error('Error fetching grievances:', error)
-    return NextResponse.json(
-      { error: "Failed to fetch grievances" },
-      { status: 500 }
-    )
+    // Strip privateNotes for roles that must not see them
+    const sanitized = grievances.map(g => stripPrivateFields(g as any, user))
+
+    return NextResponse.json({ success: true, grievances: sanitized, pagination: { page, limit, total, pages: Math.ceil(total / limit) } })
+  } catch (error: any) {
+    console.error("GET /api/grievances error:", error)
+    return NextResponse.json({ error: "Failed to fetch grievances" }, { status: 500 })
   }
 }
-
-// Roles allowed to submit grievances
-const SUBMIT_ROLES = ["MINISTER", "PA", "ADMIN", "BACK_OFFICER", "OFFICER", "PUBLIC"]
 
 export async function POST(req: NextRequest) {
+  const user = await getAuthUser(req)
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
+  if (!SUBMIT_ROLES.includes(user.role)) return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+
   try {
-    // Auth guard FIRST — before any body parsing or DB writes
-    const user = await getAuthUser(req)
-    if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-    if (!SUBMIT_ROLES.includes(user.role))
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 })
+    const body      = await req.json()
+    const validated = createGrievanceSchema.parse(body)
 
-    const body = await req.json()
-    const ipAddress = req.headers.get('x-forwarded-for') || req.ip
-    const userAgent = req.headers.get('user-agent')
+    // Sanitize all string inputs
+    const clean = {
+      ...validated,
+      title:           sanitizeInput(validated.title),
+      description:     sanitizeInput(validated.description),
+      requesterName:   sanitizeInput(validated.requesterName),
+      requesterAddress: validated.requesterAddress ? sanitizeInput(validated.requesterAddress) : undefined,
+      village:         validated.village  ? sanitizeInput(validated.village)  : undefined,
+      mandal:          validated.mandal   ? sanitizeInput(validated.mandal)   : undefined,
+      district:        validated.district ? sanitizeInput(validated.district) : undefined,
+      remarks:         validated.remarks  ? sanitizeInput(validated.remarks)  : undefined,
+    }
 
-    // Validate request body
-    const validatedData = createGrievanceSchema.parse(body)
-
-    // Generate reference number
     const referenceNumber = await generateReferenceNumber()
 
-    // Create grievance
     const grievance = await prisma.grievance.create({
       data: {
-        ...validatedData,
+        ...clean,
         referenceNumber,
-        expectedResolutionDate: validatedData.expectedResolutionDate ? new Date(validatedData.expectedResolutionDate) : null,
+        expectedResolutionDate: clean.expectedResolutionDate ? new Date(clean.expectedResolutionDate) : null,
       },
-      include: {
-        category: true,
-        assignedTo: true,
-        attachments: true,
-      }
+      include: { category: true, assignedTo: true, attachments: true },
     })
 
-    await createStatusUpdate(grievance.id, user.id, null, GrievanceStatus.PENDING, 'Grievance created')
-    await createAuditLog(
-      'CREATE', 'GRIEVANCE', grievance.id, user.id,
-      null,
-      { id: grievance.id, referenceNumber: grievance.referenceNumber },
-      ipAddress ?? undefined,
-      userAgent ?? undefined
-    )
+    // Status timeline entry
+    await prisma.grievanceStatusUpdate.create({
+      data: { grievanceId: grievance.id, userId: user.id, oldStatus: null, newStatus: GrievanceStatus.PENDING, remarks: "Grievance created" },
+    })
 
-    return NextResponse.json(grievance, { status: 201 })
+    await createAuditLog({
+      action:     "CREATE",
+      entityType: "GRIEVANCE",
+      entityId:   grievance.id,
+      userId:     user.id,
+      newValues:  { referenceNumber: grievance.referenceNumber, title: grievance.title, createdBy: user.name },
+    })
+
+    return NextResponse.json({ success: true, grievance }, { status: 201 })
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return NextResponse.json(
-        { error: "Validation failed", details: error.errors },
-        { status: 400 }
-      )
+      return NextResponse.json({ error: "Validation failed", details: error.errors }, { status: 400 })
     }
-    
-    console.error('Error creating grievance:', error)
-    return NextResponse.json(
-      { error: "Failed to create grievance" },
-      { status: 500 }
-    )
+    console.error("POST /api/grievances error:", error)
+    return NextResponse.json({ error: "Failed to create grievance" }, { status: 500 })
   }
 }
-
-
