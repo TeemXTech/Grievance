@@ -39,61 +39,64 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   if (!title?.trim()) return NextResponse.json({ success: false, error: "Title is required" }, { status: 400 })
 
-  // Generate tracking number
-  const prefix = type === "CMRF_MEDICAL" ? "CMRF" : type === "JOB_EMPLOYMENT" ? "JOB" : type === "EMPLOYEE_TRANSFER" ? "TRF" : "REQ"
-  const yearStr = new Date().getFullYear()
+  const prefix     = type === "CMRF_MEDICAL" ? "CMRF" : type === "JOB_EMPLOYMENT" ? "JOB" : type === "EMPLOYEE_TRANSFER" ? "TRF" : "REQ"
+  const yearStr    = new Date().getFullYear()
   const prefixFull = `REQ-${prefix}-${yearStr}-`
-  const last = await prisma.petitionRequest.findFirst({
-    where: { trackingNumber: { startsWith: prefixFull } },
-    orderBy: { trackingNumber: "desc" },
-  })
-  const seq = last ? parseInt(last.trackingNumber.split("-").pop()!, 10) + 1 : 1
-  const trackingNumber = `${prefixFull}${String(seq).padStart(4, "0")}`
-  const dueDate = new Date(Date.now() + daysAllowed * 24 * 60 * 60 * 1000)
+  const dueDate    = new Date(Date.now() + (parseInt(daysAllowed) || 7) * 24 * 60 * 60 * 1000)
 
-  const petition = await prisma.petitionRequest.create({
-    data: {
-      trackingNumber,
-      type,
-      title:               sanitizeInput(title),
-      description:         description ? sanitizeInput(description) : sanitizeInput(title),
-      priority,
-      status:              "SUBMITTED_TO_PA",
-      applicantName:       visitor.visitorName,
-      applicantPhone:      visitor.visitorPhone || "",
-      applicantAddress:    visitor.visitorAddress || null,
-      mandalName:          mandalName    ? sanitizeInput(mandalName)    : null,
-      villageName:         villageName   ? sanitizeInput(villageName)   : null,
-      referredByLeaderName: referredByLeaderName ? sanitizeInput(referredByLeaderName) : null,
-      handlingPaId:        user.id,
-      handlingPaName:      user.name,
-      assignedDepartment:  assignedDepartment ? sanitizeInput(assignedDepartment) : "General Administration",
-      privateNotes:        privateNotes  ? sanitizeInput(privateNotes)  : null,
-      daysAllowed:         parseInt(daysAllowed) || 7,
-      dueDate,
-      qrCode:              `QR-${trackingNumber}`,
-    },
+  // Generate tracking number + create petition atomically — prevents race condition (Rule 8)
+  const petition = await prisma.$transaction(async (tx) => {
+    const last = await tx.petitionRequest.findFirst({
+      where:   { trackingNumber: { startsWith: prefixFull } },
+      orderBy: { trackingNumber: "desc" },
+    })
+    const seq            = last ? parseInt(last.trackingNumber.split("-").pop()!, 10) + 1 : 1
+    const trackingNumber = `${prefixFull}${String(seq).padStart(4, "0")}`
+
+    const p = await tx.petitionRequest.create({
+      data: {
+        trackingNumber,
+        type,
+        title:                sanitizeInput(title),
+        description:          description ? sanitizeInput(description) : sanitizeInput(title),
+        priority,
+        status:               "SUBMITTED_TO_PA",
+        applicantName:        visitor.visitorName,
+        applicantPhone:       visitor.visitorPhone || "",
+        applicantAddress:     visitor.visitorAddress || null,
+        mandalName:           mandalName    ? sanitizeInput(mandalName)    : null,
+        villageName:          villageName   ? sanitizeInput(villageName)   : null,
+        referredByLeaderName: referredByLeaderName ? sanitizeInput(referredByLeaderName) : null,
+        handlingPaId:         user.id,
+        handlingPaName:       user.name,
+        assignedDepartment:   assignedDepartment ? sanitizeInput(assignedDepartment) : "General Administration",
+        privateNotes:         privateNotes  ? sanitizeInput(privateNotes)  : null,
+        daysAllowed:          parseInt(daysAllowed) || 7,
+        dueDate,
+        qrCode:               `QR-${trackingNumber}`,
+      },
+    })
+
+    await tx.requestTimeline.create({
+      data: {
+        petitionRequestId: p.id,
+        fromStatus:        "PENDING",
+        toStatus:          "SUBMITTED_TO_PA",
+        actionTaken:       `Petition created from visitor log ${visitor.tokenNumber}`,
+        remarks:           `Visitor purpose: ${visitor.purpose}`,
+        performedByName:   user.name,
+        performedByRole:   user.role,
+      },
+    })
+
+    await tx.visitorLog.update({
+      where: { id: params.id },
+      data:  { petitionId: p.id },
+    })
+
+    return { petition: p, trackingNumber }
   })
 
-  // Timeline entry
-  await prisma.requestTimeline.create({
-    data: {
-      petitionRequestId: petition.id,
-      fromStatus:        "PENDING",
-      toStatus:          "SUBMITTED_TO_PA",
-      actionTaken:       `Petition created from visitor log ${visitor.tokenNumber}`,
-      remarks:           `Visitor purpose: ${visitor.purpose}`,
-      performedByName:   user.name,
-      performedByRole:   user.role,
-    },
-  })
-
-  // Link visitor to petition
-  await prisma.visitorLog.update({
-    where: { id: params.id },
-    data:  { petitionId: petition.id },
-  })
-
-  await createAuditLog({ action: "CREATE", entityType: "PETITION", entityId: petition.id, userId: user.id, newValues: { trackingNumber, fromVisitor: visitor.tokenNumber } })
-  return NextResponse.json({ success: true, petition }, { status: 201 })
+  await createAuditLog({ action: "CREATE", entityType: "PETITION", entityId: petition.petition.id, userId: user.id, newValues: { trackingNumber: petition.trackingNumber, fromVisitor: visitor.tokenNumber } })
+  return NextResponse.json({ success: true, petition: petition.petition }, { status: 201 })
 }

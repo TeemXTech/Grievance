@@ -9,21 +9,10 @@ import { createAuditLog } from "@/lib/audit-log"
 const READ_ROLES  = ["MINISTER", "PA", "ADMIN", "BACK_OFFICER", "FIELD_OFFICER"]
 const WRITE_ROLES = ["PA", "ADMIN", "BACK_OFFICER"]
 
-async function generateWorkCode(category: string): Promise<string> {
-  const year = new Date().getFullYear()
-  const catCode: Record<string, string> = {
-    ROADS_BRIDGES: "RD", DRINKING_WATER: "WTR", EDUCATION_SCHOOLS: "SCH",
-    HEALTH_CLINICS: "HLT", COMMUNITY_HALL: "CH", ELECTRICITY_LIGHTS: "EL",
-    DRAINAGE_SANITATION: "DR", IRRIGATION_LAKES: "IR",
-  }
-  const code = catCode[category] || "WRK"
-  const prefix = `WRK-${code}-${year}-`
-  const last = await prisma.publicWork.findFirst({
-    where: { workCode: { startsWith: prefix } },
-    orderBy: { workCode: "desc" },
-  })
-  const seq = last ? parseInt(last.workCode.split("-").pop()!, 10) + 1 : 1
-  return `${prefix}${String(seq).padStart(4, "0")}`
+const CAT_CODE: Record<string, string> = {
+  ROADS_BRIDGES: "RD", DRINKING_WATER: "WTR", EDUCATION_SCHOOLS: "SCH",
+  HEALTH_CLINICS: "HLT", COMMUNITY_HALL: "CH", ELECTRICITY_LIGHTS: "EL",
+  DRAINAGE_SANITATION: "DR", IRRIGATION_LAKES: "IR",
 }
 
 export async function GET(request: NextRequest) {
@@ -76,38 +65,52 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Title is required" }, { status: 400 })
 
   const category = data.category || "ROADS_BRIDGES"
-  const workCode = await generateWorkCode(category)
+  const year     = new Date().getFullYear()
+  const code     = CAT_CODE[category] || "WRK"
+  const prefix   = `WRK-${code}-${year}-`
 
-  const project = await prisma.publicWork.create({
-    data: {
-      workCode,
-      title:           sanitizeInput(title),
-      description:     data.description     ? sanitizeInput(data.description)     : null,
-      category,
-      stage:           data.status || data.stage || "PLANNED",
-      estimatedBudget: data.estimatedCost   ? parseFloat(data.estimatedCost)      : null,
-      sanctionedBudget:data.actualCost      ? parseFloat(data.actualCost)         : null,
-      villageName:     data.village || data.villageName || null,
-      mandalName:      data.mandal  || data.mandalName  || null,
-      district:        data.district        || "Peddapalli",
-      privateNotes:    data.remarks || data.privateNotes || null,
-      handlingPaId:    user.id,
-      handlingPaName:  user.name,
-      spentBudget:     0,
-    },
+  // Generate workCode + create work atomically — prevents duplicate codes under concurrent requests
+  const project = await prisma.$transaction(async (tx) => {
+    const last = await tx.publicWork.findFirst({
+      where: { workCode: { startsWith: prefix } },
+      orderBy: { workCode: "desc" },
+    })
+    const seq      = last ? parseInt(last.workCode.split("-").pop()!, 10) + 1 : 1
+    const workCode = `${prefix}${String(seq).padStart(4, "0")}`
+
+    const work = await tx.publicWork.create({
+      data: {
+        workCode,
+        title:            sanitizeInput(title),
+        description:      data.description     ? sanitizeInput(data.description)     : null,
+        category,
+        stage:            data.status || data.stage || "PLANNED",
+        estimatedBudget:  data.estimatedCost   ? parseFloat(data.estimatedCost)      : null,
+        sanctionedBudget: data.actualCost      ? parseFloat(data.actualCost)         : null,
+        villageName:      data.village || data.villageName || null,
+        mandalName:       data.mandal  || data.mandalName  || null,
+        district:         data.district        || "Peddapalli",
+        privateNotes:     data.remarks || data.privateNotes || null,
+        handlingPaId:     user.id,
+        handlingPaName:   user.name,
+        spentBudget:      0,
+      },
+    })
+
+    await tx.workTimeline.create({
+      data: {
+        publicWorkId:   work.id,
+        stage:          work.stage,
+        percentageDone: 0,
+        updateNote:     "Work created",
+        updatedByName:  user.name,
+        updatedByRole:  user.role,
+      },
+    })
+
+    return work
   })
 
-  await prisma.workTimeline.create({
-    data: {
-      publicWorkId:   project.id,
-      stage:          project.stage,
-      percentageDone: 0,
-      updateNote:     "Work created",
-      updatedByName:  user.name,
-      updatedByRole:  user.role,
-    },
-  })
-
-  await createAuditLog({ action: "CREATE", entityType: "PUBLIC_WORK", entityId: project.id, userId: user.id, newValues: { workCode, title } })
+  await createAuditLog({ action: "CREATE", entityType: "PUBLIC_WORK", entityId: project.id, userId: user.id, newValues: { workCode: project.workCode, title: project.title } })
   return NextResponse.json({ success: true, work: project }, { status: 201 })
 }

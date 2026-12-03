@@ -5,9 +5,9 @@ import { useSession } from "next-auth/react"
 import { useRouter } from "next/navigation"
 import { LayoutDashboard, FileText, Building2, Settings, RefreshCw, Bell, ChevronDown, Plus, Search, X, Send, AlertTriangle, CheckCircle2, Clock, Users } from "lucide-react"
 import { GovSidebar, type NavItem } from "@/components/GovSidebar"
+import { NotificationBell } from "@/components/NotificationBell"
 
 interface Grievance { id: string; trackingId: string; title: string; category: string; status: string; priority: string; citizenName: string; citizenPhone: string; location: string; description: string; createdAt: string }
-interface Work { id: string; workCode: string; title: string; stage: string; category: string; mandalName?: string; villageName?: string; estimatedBudget?: number; sanctionedBudget?: number }
 
 const NAV: NavItem[] = [
   { key: "overview",   label: "Overview",     Icon: LayoutDashboard },
@@ -25,13 +25,6 @@ const STATUS_COLOR: Record<string, { color: string; bg: string }> = {
   CLOSED:      { color: "#065f46", bg: "#d1fae5" },
   REJECTED:    { color: "#991b1b", bg: "#fee2e2" },
 }
-const STAGE_COLOR: Record<string, { color: string; bg: string }> = {
-  PLANNED:       { color: "#64748b", bg: "#f1f5f9" },
-  IN_PROGRESS:   { color: "#1d4ed8", bg: "#dbeafe" },
-  COMPLETED:     { color: "#065f46", bg: "#d1fae5" },
-  STUCK_DELAYED: { color: "#991b1b", bg: "#fee2e2" },
-  SANCTIONED:    { color: "#5b21b6", bg: "#ede9fe" },
-}
 
 function Badge({ label, color, bg }: { label: string; color: string; bg: string }) {
   return <span className="gov-badge" style={{ color, background: bg }}>{label}</span>
@@ -45,7 +38,6 @@ export default function BackOfficerDashboard() {
 
   const [activeNav, setActiveNav]   = useState("overview")
   const [grievances, setGrievances] = useState<Grievance[]>([])
-  const [works, setWorks]           = useState<Work[]>([])
   const [loading, setLoading]       = useState(true)
   const [search, setSearch]         = useState("")
   const [showAdd, setShowAdd]       = useState(false)
@@ -56,20 +48,16 @@ export default function BackOfficerDashboard() {
     total:    grievances.length,
     pending:  grievances.filter(g => g.status === "PENDING" || g.status === "OPEN").length,
     resolved: grievances.filter(g => g.status === "RESOLVED" || g.status === "CLOSED").length,
-    works:    works.length,
   }
 
   const fetchData = async () => {
     setLoading(true)
     try {
-      const [gRes, wRes] = await Promise.all([fetch("/api/grievances", { credentials: "include" }), fetch("/api/minister/projects", { credentials: "include" })])
+      // BACK_OFFICER only has access to /api/grievances — not /api/minister/projects
+      const gRes = await fetch("/api/grievances", { credentials: "include" })
       if (gRes.ok) {
         const d = await gRes.json()
-        setGrievances((d.grievances || []).map((g: any) => ({ id: g.id, trackingId: g.referenceNumber || g.id.slice(0,8).toUpperCase(), title: g.title || "Untitled", category: g.category?.name || g.grievanceCategory || "General", status: g.status || "PENDING", priority: g.priority || "MEDIUM", citizenName: g.requesterName || "Unknown", citizenPhone: g.requesterPhone || "", location: g.village || g.mandal || "", description: g.description || "", createdAt: g.createdAt })))
-      }
-      if (wRes.ok) {
-        const d = await wRes.json()
-        setWorks((d.works || []).map((w: any) => ({ id: w.id, workCode: w.workCode, title: w.title, stage: w.stage, category: w.category, mandalName: w.mandalName, villageName: w.villageName, estimatedBudget: w.estimatedBudget, sanctionedBudget: w.sanctionedBudget })))
+        setGrievances((d.grievances || []).map((g: any) => ({ id: g.id, trackingId: g.referenceNumber || g.id.slice(0,8).toUpperCase(), title: g.title || "Untitled", category: g.category?.name || "General", status: g.status || "PENDING", priority: g.priority || "MEDIUM", citizenName: g.requesterName || "Unknown", citizenPhone: g.requesterPhone || "", location: g.village || g.mandal || "", description: g.description || "", createdAt: g.createdAt })))
       }
     } finally { setLoading(false) }
   }
@@ -79,7 +67,9 @@ export default function BackOfficerDashboard() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault(); setSubmitting(true)
     try {
-      const res = await fetch("/api/grievances", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: newForm.title, description: newForm.description, requesterName: newForm.requesterName, requesterPhone: newForm.requesterPhone, village: newForm.village, grievanceCategory: newForm.category, priority: newForm.priority }) })
+      // API expects requesterPhone as exactly 10 digits — strip non-digits
+      const phone = newForm.requesterPhone.replace(/\D/g, "").slice(-10)
+      const res = await fetch("/api/grievances", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: newForm.title, description: newForm.description || newForm.title, requesterName: newForm.requesterName, requesterPhone: phone, village: newForm.village, priority: newForm.priority }) })
       const d = await res.json()
       if (res.ok && (d.success || d.id || d.grievance)) { setShowAdd(false); setNewForm({ title: "", category: "INFRASTRUCTURE", requesterName: "", requesterPhone: "", village: "", description: "", priority: "MEDIUM" }); fetchData() }
     } finally { setSubmitting(false) }
@@ -104,7 +94,7 @@ export default function BackOfficerDashboard() {
           </div>
           <div className="gov-header-actions">
             <button onClick={fetchData} className="gov-header-btn"><RefreshCw size={15} className={loading ? "animate-spin" : ""} /></button>
-            <button className="gov-header-btn"><Bell size={15} /></button>
+            <NotificationBell />
             <div className="gov-header-profile">
               <div className="gov-avatar">{initials}</div>
               <div><div className="gov-avatar-name">{name}</div><div className="gov-avatar-role">Back Officer</div></div>
@@ -120,7 +110,6 @@ export default function BackOfficerDashboard() {
               { label: "Total Grievances",  value: stats.total,    accent: "#2F6FED", Icon: FileText },
               { label: "Pending",           value: stats.pending,  accent: "#F59E0B", Icon: Clock },
               { label: "Resolved",          value: stats.resolved, accent: "#16A34A", Icon: CheckCircle2 },
-              { label: "Public Works",      value: stats.works,    accent: "#7c3aed", Icon: Building2 },
             ].map(({ label, value, accent, Icon: Ic }) => (
               <div key={label} className="gov-kpi">
                 <div className="gov-kpi-top"><div className="gov-kpi-icon" style={{ background: `${accent}18` }}><Ic size={17} color={accent} /></div></div>
@@ -132,45 +121,24 @@ export default function BackOfficerDashboard() {
 
           {/* Overview */}
           {activeNav === "overview" && (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-              <div className="gov-card gov-card-p">
-                <div className="gov-card-header">
-                  <div className="gov-card-title"><div className="gov-card-icon" style={{ background: "#eff6ff" }}><FileText size={14} color="#2F6FED" /></div>Recent Grievances</div>
-                  <button className="gov-card-action" onClick={() => setActiveNav("grievances")}>View all <ChevronDown size={12} /></button>
-                </div>
-                {grievances.slice(0,5).map(g => {
-                  const sc = STATUS_COLOR[g.status] || { color: "#475569", bg: "#f1f5f9" }
-                  return (
-                    <div key={g.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 0", borderBottom: "1px solid var(--border)" }}>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 13, fontWeight: 600, color: "var(--navy)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.title}</div>
-                        <div style={{ fontSize: 11, color: "var(--sub)" }}>{g.citizenName} · {g.category}</div>
-                      </div>
-                      <Badge label={g.status} color={sc.color} bg={sc.bg} />
-                    </div>
-                  )
-                })}
-                {grievances.length === 0 && !loading && <div className="gov-empty">No grievances found</div>}
+            <div className="gov-card gov-card-p">
+              <div className="gov-card-header">
+                <div className="gov-card-title"><div className="gov-card-icon" style={{ background: "#eff6ff" }}><FileText size={14} color="#2F6FED" /></div>Recent Grievances</div>
+                <button className="gov-card-action" onClick={() => setActiveNav("grievances")}>View all <ChevronDown size={12} /></button>
               </div>
-              <div className="gov-card gov-card-p">
-                <div className="gov-card-header">
-                  <div className="gov-card-title"><div className="gov-card-icon" style={{ background: "#f5f3ff" }}><Building2 size={14} color="#7c3aed" /></div>Public Works</div>
-                  <button className="gov-card-action" onClick={() => setActiveNav("works")}>View all <ChevronDown size={12} /></button>
-                </div>
-                {works.slice(0,5).map(w => {
-                  const sc = STAGE_COLOR[w.stage] || { color: "#475569", bg: "#f1f5f9" }
-                  return (
-                    <div key={w.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 0", borderBottom: "1px solid var(--border)" }}>
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 13, fontWeight: 600, color: "var(--navy)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{w.title}</div>
-                        <div style={{ fontSize: 11, color: "var(--sub)" }}>{w.workCode} · {w.mandalName || w.villageName || ""}</div>
-                      </div>
-                      <Badge label={w.stage.replace(/_/g," ")} color={sc.color} bg={sc.bg} />
+              {grievances.slice(0,5).map(g => {
+                const sc = STATUS_COLOR[g.status] || { color: "#475569", bg: "#f1f5f9" }
+                return (
+                  <div key={g.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 0", borderBottom: "1px solid var(--border)" }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, color: "var(--navy)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.title}</div>
+                      <div style={{ fontSize: 11, color: "var(--sub)" }}>{g.citizenName} · {g.category}</div>
                     </div>
-                  )
-                })}
-                {works.length === 0 && !loading && <div className="gov-empty">No works found</div>}
-              </div>
+                    <Badge label={g.status} color={sc.color} bg={sc.bg} />
+                  </div>
+                )
+              })}
+              {grievances.length === 0 && !loading && <div className="gov-empty">No grievances found</div>}
             </div>
           )}
 
@@ -214,26 +182,11 @@ export default function BackOfficerDashboard() {
             </div>
           )}
 
-          {/* Works */}
+          {/* Works — BACK_OFFICER does not have access to minister/projects; show a redirect */}
           {activeNav === "works" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              {loading ? <div className="gov-empty">Loading...</div> : works.length === 0 ? <div className="gov-card gov-card-p gov-empty">No public works found</div> : works.map(w => {
-                const sc = STAGE_COLOR[w.stage] || { color: "#475569", bg: "#f1f5f9" }
-                const budget = w.sanctionedBudget || w.estimatedBudget
-                return (
-                  <div key={w.id} className="gov-card gov-card-p" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                        <span style={{ fontFamily: "monospace", fontSize: 11, fontWeight: 700, color: "#1e40af" }}>{w.workCode}</span>
-                        <Badge label={w.stage.replace(/_/g," ")} color={sc.color} bg={sc.bg} />
-                      </div>
-                      <div style={{ fontSize: 14, fontWeight: 600, color: "var(--navy)" }}>{w.title}</div>
-                      <div style={{ fontSize: 12, color: "var(--sub)", marginTop: 2 }}>{w.category} · {[w.mandalName, w.villageName].filter(Boolean).join(", ")}</div>
-                    </div>
-                    {budget && <div style={{ textAlign: "right", flexShrink: 0 }}><div style={{ fontSize: 15, fontWeight: 800, color: "var(--navy)" }}>₹{(budget/100000).toFixed(1)}L</div><div style={{ fontSize: 11, color: "var(--sub)" }}>{w.sanctionedBudget ? "sanctioned" : "estimated"}</div></div>}
-                  </div>
-                )
-              })}
+            <div className="gov-card gov-card-p gov-empty">
+              <Building2 size={28} style={{ margin: "0 auto 8px", display: "block", opacity: 0.3 }} />
+              Public works are managed by the PA. Use the PA dashboard to view and update works.
             </div>
           )}
         </div>

@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { getAuthUser, hasRole } from '@/lib/auth-middleware'
 import { runOverdueEscalation } from '@/lib/overdue-escalation'
 import { createAuditLog } from '@/lib/audit-log'
+import { sanitizeInput } from '@/lib/input-sanitizer'
 
 export async function GET(req: NextRequest) {
   try {
@@ -49,7 +50,7 @@ export async function GET(req: NextRequest) {
       where,
       include: {
         referredByLeader: true,
-        handlingPa: { select: { id: true, name: true, email: true, phone: true } },
+        handlingPa:       { select: { id: true, name: true, email: true, phone: true } },
         assignedOfficial: { select: { id: true, name: true, email: true, phone: true } },
         timeline: { orderBy: { createdAt: 'desc' } },
         attachments: true,
@@ -144,78 +145,80 @@ export async function POST(req: NextRequest) {
       )
     }
 
-    // Generate unique tracking number — safe against concurrent creates
     const prefix =
-      type === 'CMRF_MEDICAL'      ? 'CMRF'
-      : type === 'JOB_EMPLOYMENT'  ? 'JOB'
+      type === 'CMRF_MEDICAL'        ? 'CMRF'
+      : type === 'JOB_EMPLOYMENT'    ? 'JOB'
       : type === 'EMPLOYEE_TRANSFER' ? 'TRF'
       : type === 'SCHEME_FINANCIAL'  ? 'SCH'
       : 'REQ'
     const yearStr = new Date().getFullYear()
     const prefixFull = `REQ-${prefix}-${yearStr}-`
-    const last = await prisma.petitionRequest.findFirst({
-      where: { trackingNumber: { startsWith: prefixFull } },
-      orderBy: { trackingNumber: 'desc' },
+    const dueDate = new Date(Date.now() + (parseInt(daysAllowed) || 7) * 24 * 60 * 60 * 1000)
+
+    // Generate tracking number + create petition atomically — prevents race condition
+    const [newPetition] = await prisma.$transaction(async (tx) => {
+      const last = await tx.petitionRequest.findFirst({
+        where: { trackingNumber: { startsWith: prefixFull } },
+        orderBy: { trackingNumber: 'desc' },
+      })
+      const seq = last ? parseInt(last.trackingNumber.split('-').pop()!, 10) + 1 : 1
+      const trackingNumber = `${prefixFull}${String(seq).padStart(4, '0')}`
+      const qrCode = `QR-${trackingNumber}`
+
+      const petition = await tx.petitionRequest.create({
+        data: {
+          trackingNumber,
+          type,
+          title:                sanitizeInput(title),
+          description:          description          ? sanitizeInput(description)          : sanitizeInput(title),
+          priority,
+          status:               'SUBMITTED_TO_PA',
+          applicantName:        sanitizeInput(applicantName),
+          applicantPhone:       sanitizeInput(applicantPhone),
+          applicantAadhar:      applicantAadhar      ? sanitizeInput(applicantAadhar)      : null,
+          applicantAddress:     applicantAddress     ? sanitizeInput(applicantAddress)     : null,
+          district:             sanitizeInput(district),
+          mandalName:           mandalName           ? sanitizeInput(mandalName)           : null,
+          villageName:          villageName          ? sanitizeInput(villageName)          : null,
+          referredByLeaderId:   referredByLeaderId   || null,
+          referredByLeaderName: referredByLeaderName ? sanitizeInput(referredByLeaderName) : null,
+          leaderEndorsementNote:leaderEndorsementNote ? sanitizeInput(leaderEndorsementNote) : null,
+          handlingPaId:         handlingPaId         || null,
+          handlingPaName:       sanitizeInput(handlingPaName || user.name),
+          assignedDepartment:   assignedDepartment   ? sanitizeInput(assignedDepartment)   : 'General Administration',
+          assignedOfficialName: assignedOfficialName ? sanitizeInput(assignedOfficialName) : null,
+          privateNotes:         privateNotes         ? sanitizeInput(privateNotes)         : null,
+          hospitalName:         hospitalName         ? sanitizeInput(hospitalName)         : null,
+          medicalCondition:     medicalCondition     ? sanitizeInput(medicalCondition)     : null,
+          requestedAmount:      requestedAmount      ? parseFloat(requestedAmount)         : null,
+          currentPosting:       currentPosting       ? sanitizeInput(currentPosting)       : null,
+          requestedPosting:     requestedPosting     ? sanitizeInput(requestedPosting)     : null,
+          employeeDesignation:  employeeDesignation  ? sanitizeInput(employeeDesignation)  : null,
+          qualification:        qualification        ? sanitizeInput(qualification)        : null,
+          skillsOrResumeNotes:  skillsOrResumeNotes  ? sanitizeInput(skillsOrResumeNotes)  : null,
+          daysAllowed:          parseInt(daysAllowed) || 7,
+          dueDate,
+          qrCode,
+        },
+      })
+
+      await tx.requestTimeline.create({
+        data: {
+          petitionRequestId: petition.id,
+          fromStatus:        'PENDING',
+          toStatus:          'SUBMITTED_TO_PA',
+          actionTaken:       'Petition logged in PA Office Command Center',
+          remarks:           leaderEndorsementNote ? `Referred by: ${referredByLeaderName}` : 'Direct intake at Praja Darbar',
+          performedByName:   sanitizeInput(handlingPaName || user.name),
+          performedByRole:   'PA',
+          isPrivateNote:     false,
+        },
+      })
+
+      return [petition]
     })
-    const seq = last ? parseInt(last.trackingNumber.split('-').pop()!, 10) + 1 : 1
-    const trackingNumber = `${prefixFull}${String(seq).padStart(4, '0')}`
-    const qrCode = `QR-${trackingNumber}`
 
-    // Calculate due date
-    const dueDate = new Date(Date.now() + daysAllowed * 24 * 60 * 60 * 1000)
-
-    const newPetition = await prisma.petitionRequest.create({
-      data: {
-        trackingNumber,
-        type,
-        title,
-        description: description || title,
-        priority,
-        status: 'SUBMITTED_TO_PA',
-        applicantName,
-        applicantPhone,
-        applicantAadhar,
-        applicantAddress,
-        district,
-        mandalName: mandalName || null,
-        villageName: villageName || null,
-        referredByLeaderId: referredByLeaderId || null,
-        referredByLeaderName: referredByLeaderName || null,
-        leaderEndorsementNote,
-        handlingPaId: handlingPaId || null,
-        handlingPaName,
-        assignedDepartment: assignedDepartment || 'General Administration',
-        assignedOfficialName,
-        privateNotes,
-        hospitalName,
-        medicalCondition,
-        requestedAmount: requestedAmount ? parseFloat(requestedAmount) : null,
-        currentPosting,
-        requestedPosting,
-        employeeDesignation,
-        qualification,
-        skillsOrResumeNotes,
-        daysAllowed: parseInt(daysAllowed) || 7,
-        dueDate,
-        qrCode,
-      },
-    })
-
-    // Create initial timeline event
-    await prisma.requestTimeline.create({
-      data: {
-        petitionRequestId: newPetition.id,
-        fromStatus: 'PENDING',
-        toStatus: 'SUBMITTED_TO_PA',
-        actionTaken: 'Petition logged in PA Office Command Center',
-        remarks: leaderEndorsementNote ? `Referred by: ${referredByLeaderName}` : 'Direct intake at Praja Darbar',
-        performedByName: handlingPaName || user.name,
-        performedByRole: 'PA',
-        isPrivateNote: false,
-      },
-    })
-
-    await createAuditLog({ action: 'CREATE', entityType: 'PETITION', entityId: newPetition.id, userId: user.id, newValues: { trackingNumber, type, applicantName } })
+    await createAuditLog({ action: 'CREATE', entityType: 'PETITION', entityId: newPetition.id, userId: user.id, newValues: { trackingNumber: newPetition.trackingNumber, type, applicantName } })
 
     return NextResponse.json({
       success: true,

@@ -7,6 +7,7 @@ import {
   ChevronRight, History, Lock, ArrowUpRight, ArrowDownLeft,
 } from "lucide-react"
 import { GovSidebar, type NavItem } from "@/components/GovSidebar"
+import { NotificationBell } from "@/components/NotificationBell"
 
 interface Letter {
   id: string
@@ -211,10 +212,7 @@ export default function LettersDashboard() {
             <button onClick={() => { fetchLetters(); fetchStats() }} className="gov-header-btn">
               <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
             </button>
-            <div className="gov-notif-wrap">
-              <button className="gov-header-btn"><Bell size={15} /></button>
-              {stats && stats.overdue > 0 && <span className="gov-notif-dot">{stats.overdue}</span>}
-            </div>
+            <NotificationBell />
             <div className="gov-header-profile">
               <div className="gov-avatar">{userName.slice(0, 2).toUpperCase()}</div>
               <div>

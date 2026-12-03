@@ -10,17 +10,22 @@ export async function GET(request: NextRequest) {
 
   try {
     const { searchParams } = new URL(request.url)
-    const page = parseInt(searchParams.get('page') || '1')
-    const pageSize = parseInt(searchParams.get('pageSize') || '20')
+    const page       = parseInt(searchParams.get('page') || '1')
+    const pageSize   = parseInt(searchParams.get('pageSize') || '20')
+    const unreadOnly = searchParams.get('unreadOnly') === 'true'
+
+    const where = unreadOnly
+      ? { userId: user.id, isRead: false }
+      : { userId: user.id }
 
     const [notifications, total] = await Promise.all([
       prisma.notification.findMany({
-        where: { userId: user.id },
+        where,
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
-      prisma.notification.count({ where: { userId: user.id } }),
+      prisma.notification.count({ where }),
     ])
 
     return NextResponse.json({ notifications, total, page, pageSize })

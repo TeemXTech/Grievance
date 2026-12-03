@@ -10,25 +10,6 @@ const READ_ROLES = ["MINISTER", "PA", "ADMIN", "BACK_OFFICER"]
 // Roles that can CREATE visitors
 const WRITE_ROLES = ["PA", "ADMIN", "BACK_OFFICER"]
 
-// Generate daily token: VIS-YYYYMMDD-NNNN
-async function generateToken(): Promise<string> {
-  const today = new Date()
-  const dateStr = today.toISOString().slice(0, 10).replace(/-/g, "")
-  const prefix = `VIS-${dateStr}-`
-
-  const last = await prisma.visitorLog.findFirst({
-    where: { tokenNumber: { startsWith: prefix } },
-    orderBy: { tokenNumber: "desc" },
-  })
-
-  let seq = 1
-  if (last) {
-    const parts = last.tokenNumber.split("-")
-    seq = parseInt(parts[parts.length - 1], 10) + 1
-  }
-  return `${prefix}${String(seq).padStart(4, "0")}`
-}
-
 export async function GET(req: NextRequest) {
   const user = await getAuthUser()
   if (!user) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
@@ -115,28 +96,44 @@ export async function POST(req: NextRequest) {
   if (!visitorName?.trim()) return NextResponse.json({ success: false, error: "Visitor name is required" }, { status: 400 })
   if (!purpose?.trim())     return NextResponse.json({ success: false, error: "Purpose is required" }, { status: 400 })
 
-  const tokenNumber = await generateToken()
+  const today   = new Date()
+  const dateStr = today.toISOString().slice(0, 10).replace(/-/g, "")
+  const prefix  = `VIS-${dateStr}-`
 
-  const visitor = await prisma.visitorLog.create({
-    data: {
-      tokenNumber,
-      visitorName:     sanitizeInput(visitorName),
-      visitorPhone:    visitorPhone   ? sanitizeInput(visitorPhone)   : null,
-      visitorAadhar:   visitorAadhar  ? sanitizeInput(visitorAadhar)  : null,
-      visitorAddress:  visitorAddress ? sanitizeInput(visitorAddress) : null,
-      organization:    organization   ? sanitizeInput(organization)   : null,
-      visitType:       visitType || "WALK_IN",
-      purpose:         sanitizeInput(purpose),
-      appointmentDate: appointmentDate ? new Date(appointmentDate) : new Date(),
-      meetingWith:     meetingWith ? sanitizeInput(meetingWith) : null,
-      priorityFlag:    !!priorityFlag,
-      status:          "WAITING",
-      grievanceId:     grievanceId || null,
-      projectId:       projectId   || null,
-      petitionId:      petitionId  || null,
-      loggedById:      user.id,
-      notes:           notes ? sanitizeInput(notes) : null,
-    },
+  // Generate token + create visitor atomically — prevents duplicate tokens under concurrent requests
+  const visitor = await prisma.$transaction(async (tx) => {
+    const last = await tx.visitorLog.findFirst({
+      where: { tokenNumber: { startsWith: prefix } },
+      orderBy: { tokenNumber: "desc" },
+    })
+    let seq = 1
+    if (last) {
+      const parts = last.tokenNumber.split("-")
+      seq = parseInt(parts[parts.length - 1], 10) + 1
+    }
+    const tokenNumber = `${prefix}${String(seq).padStart(4, "0")}`
+
+    return tx.visitorLog.create({
+      data: {
+        tokenNumber,
+        visitorName:     sanitizeInput(visitorName),
+        visitorPhone:    visitorPhone   ? sanitizeInput(visitorPhone)   : null,
+        visitorAadhar:   visitorAadhar  ? sanitizeInput(visitorAadhar)  : null,
+        visitorAddress:  visitorAddress ? sanitizeInput(visitorAddress) : null,
+        organization:    organization   ? sanitizeInput(organization)   : null,
+        visitType:       visitType || "WALK_IN",
+        purpose:         sanitizeInput(purpose),
+        appointmentDate: appointmentDate ? new Date(appointmentDate) : new Date(),
+        meetingWith:     meetingWith ? sanitizeInput(meetingWith) : null,
+        priorityFlag:    !!priorityFlag,
+        status:          "WAITING",
+        grievanceId:     grievanceId || null,
+        projectId:       projectId   || null,
+        petitionId:      petitionId  || null,
+        loggedById:      user.id,
+        notes:           notes ? sanitizeInput(notes) : null,
+      },
+    })
   })
 
   return NextResponse.json({ success: true, visitor }, { status: 201 })

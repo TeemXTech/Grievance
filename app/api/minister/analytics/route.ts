@@ -2,7 +2,9 @@ export const dynamic = 'force-dynamic'
 
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getAuthUser, hasRole } from '@/lib/auth-middleware'
+import { getAuthUser, hasRole, stripPrivateFields } from '@/lib/auth-middleware'
+import { sanitizeInput } from '@/lib/input-sanitizer'
+import { createAuditLog } from '@/lib/audit-log'
 
 export async function GET(request: NextRequest) {
   try {
@@ -22,13 +24,11 @@ export async function GET(request: NextRequest) {
     if (village !== 'all') leaderWhere.villageName = village
     if (leaderId) leaderWhere.id = leaderId
 
-    const [leaders, works, petitions] = await Promise.all([
+    const [leaders, budgetAgg, petitionCounts] = await Promise.all([
       prisma.localLeader.findMany({
         where: leaderWhere,
         include: {
-          referredRequests: {
-            orderBy: { createdAt: 'desc' },
-          },
+          referredRequests: { orderBy: { createdAt: 'desc' } },
           referredWorks: {
             include: { milestones: { orderBy: { createdAt: 'desc' } } },
             orderBy: { createdAt: 'desc' },
@@ -36,26 +36,46 @@ export async function GET(request: NextRequest) {
         },
         orderBy: { name: 'asc' },
       }),
-      prisma.publicWork.findMany(),
-      prisma.petitionRequest.findMany(),
+      // Use aggregate instead of findMany for budget totals — avoids OOM on large datasets
+      prisma.publicWork.aggregate({
+        _sum: { spentBudget: true, sanctionedBudget: true },
+        _count: { id: true },
+      }),
+      prisma.petitionRequest.groupBy({
+        by: ['status'],
+        _count: { id: true },
+      }),
     ])
 
-    const totalSpent = works.reduce((acc, w) => acc + (w.spentBudget || 0), 0)
-    const totalSanctioned = works.reduce((acc, w) => acc + (w.sanctionedBudget || 0), 0)
+    const totalSpent      = budgetAgg._sum.spentBudget      ?? 0
+    const totalSanctioned = budgetAgg._sum.sanctionedBudget  ?? 0
+    const totalWorks      = budgetAgg._count.id
+
+    const totalGrievances    = petitionCounts.reduce((s, r) => s + r._count.id, 0)
+    const resolvedGrievances = petitionCounts.filter(r => r.status === 'RESOLVED' || r.status === 'SANCTIONED').reduce((s, r) => s + r._count.id, 0)
+    const pendingGrievances  = petitionCounts.filter(r => r.status !== 'RESOLVED' && r.status !== 'SANCTIONED').reduce((s, r) => s + r._count.id, 0)
+    const overdueGrievances  = await prisma.petitionRequest.count({ where: { isOverdue: true } })
+
+    const completedWorks = await prisma.publicWork.count({ where: { stage: 'COMPLETED' } })
+    const inProgressWorks = await prisma.publicWork.count({ where: { stage: 'IN_PROGRESS' } })
+    const stuckWorks = await prisma.publicWork.count({ where: { stage: 'STUCK_DELAYED' } })
+
+    // Strip privateNotes from leaders for non-privileged roles (Rule 7)
+    const safeLeaders = leaders.map(l => stripPrivateFields(l as any, user))
 
     return NextResponse.json({
       success: true,
-      totalGrievances: petitions.length,
-      resolvedGrievances: petitions.filter((p) => p.status === 'RESOLVED' || p.status === 'SANCTIONED').length,
-      pendingGrievances: petitions.filter((p) => p.status !== 'RESOLVED' && p.status !== 'SANCTIONED').length,
-      overdueGrievances: petitions.filter((p) => p.isOverdue).length,
-      totalWorks: works.length,
-      completedWorks: works.filter((w) => w.stage === 'COMPLETED').length,
-      inProgressWorks: works.filter((w) => w.stage === 'IN_PROGRESS').length,
-      stuckWorks: works.filter((w) => w.stage === 'STUCK_DELAYED').length,
+      totalGrievances,
+      resolvedGrievances,
+      pendingGrievances,
+      overdueGrievances,
+      totalWorks,
+      completedWorks,
+      inProgressWorks,
+      stuckWorks,
       totalSpent,
       totalSanctioned,
-      leaders,
+      leaders: safeLeaders,
     })
   } catch (error: any) {
     console.error('Minister analytics error:', error)
@@ -91,24 +111,26 @@ export async function POST(request: NextRequest) {
 
     const leader = await prisma.localLeader.create({
       data: {
-        name,
-        phone,
-        email,
-        designation,
-        partyRole,
-        photoUrl,
-        mandalName,
-        villageName,
-        notes,
-        privateNotes,
-        isActive: true,
+        name:        sanitizeInput(name),
+        phone:       sanitizeInput(phone),
+        email:       email       ? sanitizeInput(email)       : null,
+        designation: sanitizeInput(designation),
+        partyRole:   partyRole   ? sanitizeInput(partyRole)   : null,
+        photoUrl:    photoUrl    || null,
+        mandalName:  mandalName  ? sanitizeInput(mandalName)  : null,
+        villageName: villageName ? sanitizeInput(villageName) : null,
+        notes:       notes       ? sanitizeInput(notes)       : null,
+        privateNotes:privateNotes ? sanitizeInput(privateNotes) : null,
+        isActive:    true,
       },
     })
+
+    await createAuditLog({ action: 'CREATE', entityType: 'LOCAL_LEADER', entityId: leader.id, userId: user.id, newValues: { name: leader.name, phone: leader.phone } })
 
     return NextResponse.json({
       success: true,
       message: 'Local leader added successfully',
-      leader,
+      leader: stripPrivateFields(leader as any, user),
     })
   } catch (error: any) {
     console.error('Error adding local leader:', error)

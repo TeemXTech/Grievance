@@ -9,17 +9,6 @@ import { createAuditLog } from "@/lib/audit-log"
 const READ_ROLES  = ["MINISTER", "PA", "ADMIN", "BACK_OFFICER"]
 const WRITE_ROLES = ["PA", "ADMIN"]
 
-async function generateRefNumber(scheme: string): Promise<string> {
-  const year   = new Date().getFullYear()
-  const prefix = `FUND-${scheme}-${year}-`
-  const last   = await prisma.fundAllocation.findFirst({
-    where: { referenceNumber: { startsWith: prefix } },
-    orderBy: { referenceNumber: "desc" },
-  })
-  const seq = last ? parseInt(last.referenceNumber.split("-").pop()!, 10) + 1 : 1
-  return `${prefix}${String(seq).padStart(4, "0")}`
-}
-
 export async function GET(req: NextRequest) {
   const user = await getAuthUser()
   if (!user) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
@@ -44,10 +33,10 @@ export async function GET(req: NextRequest) {
       { villageName:     { contains: search, mode: "insensitive" } },
     ]
   }
-  if (scheme) where.scheme         = scheme
-  if (status) where.status         = status
-  if (fy)     where.financialYear  = fy
-  if (stuck)  where.isStuck        = true
+  if (scheme) where.scheme        = scheme
+  if (status) where.status        = status
+  if (fy)     where.financialYear = fy
+  if (stuck)  where.isStuck       = true
 
   const canSeePrivate = ["MINISTER", "PA", "ADMIN"].includes(user.role)
 
@@ -80,44 +69,57 @@ export async function POST(req: NextRequest) {
     recommendationDate, notes, privateNotes,
   } = body
 
-  if (!workTitle?.trim())       return NextResponse.json({ success: false, error: "Work title is required" }, { status: 400 })
-  if (!recommendedAmount)       return NextResponse.json({ success: false, error: "Recommended amount is required" }, { status: 400 })
-  if (!financialYear?.trim())   return NextResponse.json({ success: false, error: "Financial year is required" }, { status: 400 })
+  if (!workTitle?.trim())     return NextResponse.json({ success: false, error: "Work title is required" }, { status: 400 })
+  if (!recommendedAmount)     return NextResponse.json({ success: false, error: "Recommended amount is required" }, { status: 400 })
+  if (!financialYear?.trim()) return NextResponse.json({ success: false, error: "Financial year is required" }, { status: 400 })
 
-  const referenceNumber = await generateRefNumber(scheme || "MLACDS")
+  const resolvedScheme = scheme || "MLACDS"
+  const year           = new Date().getFullYear()
+  const prefix         = `FUND-${resolvedScheme}-${year}-`
 
-  const fund = await prisma.fundAllocation.create({
-    data: {
-      referenceNumber,
-      scheme:             scheme          || "MLACDS",
-      financialYear:      sanitizeInput(financialYear),
-      workTitle:          sanitizeInput(workTitle),
-      workDescription:    workDescription ? sanitizeInput(workDescription) : null,
-      category:           category        ? sanitizeInput(category)        : null,
-      district:           district        || "Peddapalli",
-      mandalName:         mandalName      ? sanitizeInput(mandalName)      : null,
-      villageName:        villageName     ? sanitizeInput(villageName)     : null,
-      wardNumber:         wardNumber      ? sanitizeInput(wardNumber)      : null,
-      recommendedAmount:  parseFloat(recommendedAmount),
-      collectorOffice:    collectorOffice ? sanitizeInput(collectorOffice) : null,
-      executingAgency:    executingAgency ? sanitizeInput(executingAgency) : null,
-      recommendationDate: recommendationDate ? new Date(recommendationDate) : new Date(),
-      notes:              notes           ? sanitizeInput(notes)           : null,
-      privateNotes:       privateNotes    ? sanitizeInput(privateNotes)    : null,
-      recommendedById:    user.id,
-      recommendedByName:  user.name,
-    },
-  })
+  // Generate reference number + create fund atomically — prevents duplicate refs under concurrent requests
+  const fund = await prisma.$transaction(async (tx) => {
+    const last = await tx.fundAllocation.findFirst({
+      where: { referenceNumber: { startsWith: prefix } },
+      orderBy: { referenceNumber: "desc" },
+    })
+    const seq             = last ? parseInt(last.referenceNumber.split("-").pop()!, 10) + 1 : 1
+    const referenceNumber = `${prefix}${String(seq).padStart(4, "0")}`
 
-  // Timeline entry
-  await prisma.fundTimeline.create({
-    data: {
-      fundAllocationId: fund.id,
-      toStatus:         "RECOMMENDED",
-      actionTaken:      "Fund allocation recommended",
-      performedByName:  user.name,
-      performedByRole:  user.role,
-    },
+    const f = await tx.fundAllocation.create({
+      data: {
+        referenceNumber,
+        scheme:             resolvedScheme,
+        financialYear:      sanitizeInput(financialYear),
+        workTitle:          sanitizeInput(workTitle),
+        workDescription:    workDescription ? sanitizeInput(workDescription) : null,
+        category:           category        ? sanitizeInput(category)        : null,
+        district:           district        || "Peddapalli",
+        mandalName:         mandalName      ? sanitizeInput(mandalName)      : null,
+        villageName:        villageName     ? sanitizeInput(villageName)     : null,
+        wardNumber:         wardNumber      ? sanitizeInput(wardNumber)      : null,
+        recommendedAmount:  parseFloat(recommendedAmount),
+        collectorOffice:    collectorOffice ? sanitizeInput(collectorOffice) : null,
+        executingAgency:    executingAgency ? sanitizeInput(executingAgency) : null,
+        recommendationDate: recommendationDate ? new Date(recommendationDate) : new Date(),
+        notes:              notes           ? sanitizeInput(notes)           : null,
+        privateNotes:       privateNotes    ? sanitizeInput(privateNotes)    : null,
+        recommendedById:    user.id,
+        recommendedByName:  user.name,
+      },
+    })
+
+    await tx.fundTimeline.create({
+      data: {
+        fundAllocationId: f.id,
+        toStatus:         "RECOMMENDED",
+        actionTaken:      "Fund allocation recommended",
+        performedByName:  user.name,
+        performedByRole:  user.role,
+      },
+    })
+
+    return f
   })
 
   await createAuditLog({ action: "CREATE", entityType: "FUND_ALLOCATION", entityId: fund.id, userId: user.id, newValues: { referenceNumber: fund.referenceNumber, workTitle: fund.workTitle, recommendedAmount: fund.recommendedAmount } })

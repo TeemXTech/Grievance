@@ -31,8 +31,7 @@ export function GovSidebar({ items, active, onNav, role, userName }: SidebarProp
         </div>
         <div className="gov-sidebar-brand-text">
           <strong>Government of</strong>
-          <span>Telangana &</span>
-          <span>Andhra Pradesh</span>
+          <span>Telangana</span>
         </div>
       </div>
 

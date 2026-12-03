@@ -2,10 +2,20 @@ import { test, expect, type Page } from '@playwright/test'
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
-async function loginAs(page: Page, email: string, password = 'password123') {
+// Passwords rotated in T5 — mapped from credentials-20261124.txt
+const PASSWORDS: Record<string, string> = {
+  'minister@gov.in': 'KeenKarma183!',
+  'pa@gov.in':       'DirectGuard241$',
+  'back@gov.in':     'ClearHaven587@',
+  'field@gov.in':    'KeenBridge247&',
+  'admin@gov.in':    'ActiveQuest620@',
+}
+
+async function loginAs(page: Page, email: string, password?: string) {
+  const pw = password ?? PASSWORDS[email] ?? 'password123'
   await page.goto('/auth/login')
-  await page.getByLabel('Email').fill(email)
-  await page.getByLabel('Password').fill(password)
+  await page.getByLabel('Email Address').fill(email)
+  await page.getByLabel('Password').fill(pw)
   await page.getByRole('button', { name: /sign in/i }).click()
   await page.waitForURL(/\/(minister|pa|back-officer|field-officer|admin|dashboard)/, { timeout: 10000 })
 }
@@ -15,7 +25,7 @@ async function loginAs(page: Page, email: string, password = 'password123') {
 test.describe('Auth — Login Page', () => {
   test('TC-AUTH-01: login page renders all required fields', async ({ page }) => {
     await page.goto('/auth/login')
-    await expect(page.getByLabel('Email')).toBeVisible()
+    await expect(page.getByLabel('Email Address')).toBeVisible()
     await expect(page.getByLabel('Password')).toBeVisible()
     await expect(page.getByRole('button', { name: /sign in/i })).toBeVisible()
   })
@@ -29,7 +39,7 @@ test.describe('Auth — Login Page', () => {
 
   test('TC-AUTH-03: wrong password shows error', async ({ page }) => {
     await page.goto('/auth/login')
-    await page.getByLabel('Email').fill('pa@gov.in')
+    await page.getByLabel('Email Address').fill('pa@gov.in')
     await page.getByLabel('Password').fill('wrongpassword')
     await page.getByRole('button', { name: /sign in/i }).click()
     await expect(page.getByText(/invalid|incorrect|error/i)).toBeVisible({ timeout: 5000 })
@@ -37,7 +47,7 @@ test.describe('Auth — Login Page', () => {
 
   test('TC-AUTH-04: non-existent email shows error', async ({ page }) => {
     await page.goto('/auth/login')
-    await page.getByLabel('Email').fill('nobody@nowhere.com')
+    await page.getByLabel('Email Address').fill('nobody@nowhere.com')
     await page.getByLabel('Password').fill('password123')
     await page.getByRole('button', { name: /sign in/i }).click()
     await expect(page.getByText(/invalid|incorrect|error/i)).toBeVisible({ timeout: 5000 })
@@ -82,9 +92,15 @@ test.describe('Auth — Route Protection', () => {
     await expect(page).toHaveURL(/\/auth\/login/)
   })
 
-  test('TC-AUTH-12: unauthenticated API call returns 401', async ({ request }) => {
-    const res = await request.get('/api/pa/petitions')
+  test('TC-AUTH-12: unauthenticated API call returns 401', async ({ playwright }) => {
+    // Completely isolated context — no cookies, no storage, no session
+    const apiCtx = await playwright.request.newContext({
+      baseURL: 'http://localhost:3000',
+      storageState: { cookies: [], origins: [] },
+    })
+    const res = await apiCtx.get('/api/pa/petitions')
     expect(res.status()).toBe(401)
+    await apiCtx.dispose()
   })
 
   test('TC-AUTH-13: FIELD_OFFICER cannot access /minister/dashboard', async ({ page }) => {

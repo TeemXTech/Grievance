@@ -17,8 +17,8 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       where: { id },
       include: {
         referredByLeader: true,
-        handlingPa: true,
-        assignedOfficial: true,
+        handlingPa:       { select: { id: true, name: true, email: true, phone: true } },
+        assignedOfficial: { select: { id: true, name: true, email: true, phone: true } },
         timeline: { orderBy: { createdAt: 'desc' } },
         attachments: true,
       },
@@ -114,8 +114,8 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
       where: { id },
       include: {
         referredByLeader: true,
-        handlingPa: true,
-        assignedOfficial: true,
+        handlingPa:       { select: { id: true, name: true, email: true, phone: true } },
+        assignedOfficial: { select: { id: true, name: true, email: true, phone: true } },
         timeline: { orderBy: { createdAt: 'desc' } },
         attachments: true,
       },

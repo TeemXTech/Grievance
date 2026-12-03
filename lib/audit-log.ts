@@ -43,6 +43,7 @@ export type AuditEntityType =
   | "CAMPAIGN"
   | "SYSTEM"
   | "ASSEMBLY_QUESTION"
+  | "LOCAL_LEADER"
 
 interface AuditLogParams {
   action: AuditAction

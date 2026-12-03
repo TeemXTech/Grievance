@@ -89,10 +89,11 @@ export default function LoginPage() {
               <form onSubmit={onSubmit} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
 
                 <div>
-                  <label className="gov-label">Email Address</label>
+                  <label htmlFor="email" className="gov-label">Email Address</label>
                   <div style={{ position: "relative" }}>
                     <User size={15} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "var(--sub)" }} />
                     <input
+                      id="email"
                       type="email" value={email} onChange={e => setEmail(e.target.value)}
                       className="gov-input" style={{ paddingLeft: 36 }}
                       placeholder="your.email@gov.in" required autoComplete="email"
@@ -101,10 +102,11 @@ export default function LoginPage() {
                 </div>
 
                 <div>
-                  <label className="gov-label">Password</label>
+                  <label htmlFor="password" className="gov-label">Password</label>
                   <div style={{ position: "relative" }}>
                     <Lock size={15} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)", color: "var(--sub)" }} />
                     <input
+                      id="password"
                       type={showPwd ? "text" : "password"} value={password} onChange={e => setPassword(e.target.value)}
                       className="gov-input" style={{ paddingLeft: 36, paddingRight: 40 }}
                       placeholder="Enter your password" required autoComplete="current-password"

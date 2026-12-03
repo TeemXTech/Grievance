@@ -10,6 +10,7 @@ import {
 } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { GovSidebar, type NavItem } from "@/components/GovSidebar"
+import { NotificationBell } from "@/components/NotificationBell"
 
 interface Petition {
   id: string; trackingNumber: string; type: string; title: string
@@ -33,11 +34,12 @@ interface Metadata {
 
 const NAV: NavItem[] = [
   { key: "petitions",  label: "All Petitions",  Icon: FileText },
-  { key: "new",        label: "New Petition",    Icon: Plus },
-  { key: "visitors",   label: "Visitors",        Icon: Users },
-  { key: "letters",    label: "Letters",         Icon: Mail },
-  { key: "calendar",   label: "Calendar",        Icon: Calendar },
-  { key: "settings",   label: "Settings",        Icon: Settings },
+  { key: "new",        label: "New Petition",   Icon: Plus },
+  { key: "tasks",      label: "Tasks",          Icon: LayoutDashboard },
+  { key: "visitors",   label: "Visitors",       Icon: Users },
+  { key: "letters",    label: "Letters",        Icon: Mail },
+  { key: "calendar",   label: "Calendar",       Icon: Calendar },
+  { key: "settings",   label: "Settings",       Icon: Settings },
 ]
 
 const STATUS_META: Record<string, { label: string; color: string; bg: string }> = {
@@ -74,7 +76,7 @@ export default function PADashboard() {
   const [actionForm, setActionForm] = useState({ newStatus: "", actionTaken: "", remarks: "", sanctionedAmount: "", privateNotes: "", isPrivate: false })
   const [newForm, setNewForm] = useState({
     type: "CMRF_MEDICAL", title: "", description: "", priority: "HIGH",
-    applicantName: "", applicantPhone: "", mandalName: "Manthanani", villageName: "",
+    applicantName: "", applicantPhone: "", mandalName: "", villageName: "",
     referredByLeaderId: "", assignedDepartment: "Health & Medical Services (DMHO)",
     privateNotes: "", hospitalName: "", medicalCondition: "", requestedAmount: "",
     currentPosting: "", requestedPosting: "", daysAllowed: "7",
@@ -130,7 +132,7 @@ export default function PADashboard() {
       const d = await res.json()
       if (d.success) {
         setActiveNav("petitions")
-        setNewForm({ type: "CMRF_MEDICAL", title: "", description: "", priority: "HIGH", applicantName: "", applicantPhone: "", mandalName: "Manthanani", villageName: "", referredByLeaderId: "", assignedDepartment: "Health & Medical Services (DMHO)", privateNotes: "", hospitalName: "", medicalCondition: "", requestedAmount: "", currentPosting: "", requestedPosting: "", daysAllowed: "7" })
+        setNewForm({ type: "CMRF_MEDICAL", title: "", description: "", priority: "HIGH", applicantName: "", applicantPhone: "", mandalName: "", villageName: "", referredByLeaderId: "", assignedDepartment: "Health & Medical Services (DMHO)", privateNotes: "", hospitalName: "", medicalCondition: "", requestedAmount: "", currentPosting: "", requestedPosting: "", daysAllowed: "7" })
         fetchPetitions()
       }
     } finally { setSubmitting(false) }
@@ -142,6 +144,7 @@ export default function PADashboard() {
   return (
     <div className="gov-app">
       <GovSidebar items={NAV} active={activeNav} onNav={(key) => {
+        if (key === "tasks")    { router.push("/pa/tasks");          return }
         if (key === "visitors") { router.push("/visitors/dashboard"); return }
         if (key === "letters")  { router.push("/letters/dashboard");  return }
         setActiveNav(key)
@@ -156,10 +159,7 @@ export default function PADashboard() {
           </div>
           <div className="gov-header-actions">
             <button onClick={fetchPetitions} className="gov-header-btn"><RefreshCw size={15} /></button>
-            <div className="gov-notif-wrap">
-              <button className="gov-header-btn"><Bell size={15} /></button>
-              {summary.overdueCount > 0 && <span className="gov-notif-dot">{summary.overdueCount}</span>}
-            </div>
+            <NotificationBell />
             <div className="gov-header-profile">
               <div className="gov-avatar">{initials}</div>
               <div><div className="gov-avatar-name">{paName}</div><div className="gov-avatar-role">PA Office</div></div>

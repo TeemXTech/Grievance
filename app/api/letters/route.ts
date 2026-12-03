@@ -9,18 +9,6 @@ import { createAuditLog } from "@/lib/audit-log"
 const READ_ROLES  = ["MINISTER", "PA", "ADMIN", "BACK_OFFICER"]
 const WRITE_ROLES = ["PA", "ADMIN", "BACK_OFFICER"]
 
-async function generateLetterNumber(direction: string): Promise<string> {
-  const year = new Date().getFullYear()
-  const dir  = direction === "INBOUND" ? "IN" : "OUT"
-  const prefix = `LTR-${dir}-${year}-`
-  const last = await prisma.letter.findFirst({
-    where: { letterNumber: { startsWith: prefix } },
-    orderBy: { letterNumber: "desc" },
-  })
-  const seq = last ? parseInt(last.letterNumber.split("-").pop()!, 10) + 1 : 1
-  return `${prefix}${String(seq).padStart(4, "0")}`
-}
-
 export async function GET(req: NextRequest) {
   const user = await getAuthUser()
   if (!user) return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 })
@@ -46,8 +34,8 @@ export async function GET(req: NextRequest) {
       { toDepartment:  { contains: search, mode: "insensitive" } },
     ]
   }
-  if (status)    where.status    = status
-  if (direction) where.direction = direction
+  if (status)    where.status     = status
+  if (direction) where.direction  = direction
   if (type)      where.letterType = type
 
   const [total, letters] = await Promise.all([
@@ -81,63 +69,75 @@ export async function POST(req: NextRequest) {
     toName, toDesignation, toDepartment, toAddress,
     letterDate, dueDate, linkedPetitionId, linkedWorkId,
     fileUrl, privateNotes,
-    // Peshi fields
     fileNumber, eOfficeRef, endorsementText, currentlyWithName, currentlyWithDept, expectedReplyBy,
   } = body
 
-  if (!subject?.trim()) return NextResponse.json({ success: false, error: "Subject is required" }, { status: 400 })
+  if (!subject?.trim())  return NextResponse.json({ success: false, error: "Subject is required" }, { status: 400 })
   if (!fromName?.trim()) return NextResponse.json({ success: false, error: "From name is required" }, { status: 400 })
-  if (!toName?.trim()) return NextResponse.json({ success: false, error: "To name is required" }, { status: 400 })
+  if (!toName?.trim())   return NextResponse.json({ success: false, error: "To name is required" }, { status: 400 })
 
-  const letterNumber = await generateLetterNumber(direction || "OUTBOUND")
+  const resolvedDirection = direction || "OUTBOUND"
+  const dir    = resolvedDirection === "INBOUND" ? "IN" : "OUT"
+  const year   = new Date().getFullYear()
+  const prefix = `LTR-${dir}-${year}-`
 
-  const letter = await prisma.letter.create({
-    data: {
-      letterNumber,
-      direction:       direction    || "OUTBOUND",
-      letterType:      letterType   || "OFFICIAL_LETTER",
-      status:          "DRAFT",
-      subject:         sanitizeInput(subject),
-      body:            letterBody   ? sanitizeMultiline(letterBody) : null,
-      priority:        priority     || "MEDIUM",
-      fromName:        sanitizeInput(fromName),
-      fromDesignation: fromDesignation ? sanitizeInput(fromDesignation) : null,
-      fromDepartment:  fromDepartment  ? sanitizeInput(fromDepartment)  : null,
-      fromAddress:     fromAddress     ? sanitizeInput(fromAddress)     : null,
-      toName:          sanitizeInput(toName),
-      toDesignation:   toDesignation   ? sanitizeInput(toDesignation)   : null,
-      toDepartment:    toDepartment    ? sanitizeInput(toDepartment)    : null,
-      toAddress:       toAddress       ? sanitizeInput(toAddress)       : null,
-      letterDate:      letterDate      ? new Date(letterDate)           : new Date(),
-      dueDate:         dueDate         ? new Date(dueDate)              : null,
-      linkedPetitionId: linkedPetitionId || null,
-      linkedWorkId:     linkedWorkId    || null,
-      fileUrl:          fileUrl         || null,
-      privateNotes:     privateNotes    ? sanitizeInput(privateNotes)   : null,
-      draftedById:      user.id,
-      draftedByName:    user.name,
-      // Peshi fields
-      fileNumber:          fileNumber          ? sanitizeInput(fileNumber)          : null,
-      eOfficeRef:          eOfficeRef          ? sanitizeInput(eOfficeRef)          : null,
-      endorsementText:     endorsementText     ? sanitizeMultiline(endorsementText) : null,
-      endorsedById:        endorsementText     ? user.id                            : null,
-      endorsedByName:      endorsementText     ? user.name                          : null,
-      endorsedAt:          endorsementText     ? new Date()                         : null,
-      currentlyWithName:   currentlyWithName   ? sanitizeInput(currentlyWithName)   : null,
-      currentlyWithDept:   currentlyWithDept   ? sanitizeInput(currentlyWithDept)   : null,
-      expectedReplyBy:     expectedReplyBy     ? new Date(expectedReplyBy)          : null,
-    },
-  })
+  // Generate letter number + create letter atomically — prevents duplicate numbers under concurrent requests
+  const letter = await prisma.$transaction(async (tx) => {
+    const last = await tx.letter.findFirst({
+      where: { letterNumber: { startsWith: prefix } },
+      orderBy: { letterNumber: "desc" },
+    })
+    const seq          = last ? parseInt(last.letterNumber.split("-").pop()!, 10) + 1 : 1
+    const letterNumber = `${prefix}${String(seq).padStart(4, "0")}`
 
-  // Timeline entry for creation
-  await prisma.letterTimeline.create({
-    data: {
-      letterId:        letter.id,
-      toStatus:        "DRAFT",
-      actionTaken:     "Letter created / drafted",
-      performedByName: user.name,
-      performedByRole: user.role,
-    },
+    const l = await tx.letter.create({
+      data: {
+        letterNumber,
+        direction:           resolvedDirection,
+        letterType:          letterType   || "OFFICIAL_LETTER",
+        status:              "DRAFT",
+        subject:             sanitizeInput(subject),
+        body:                letterBody   ? sanitizeMultiline(letterBody) : null,
+        priority:            priority     || "MEDIUM",
+        fromName:            sanitizeInput(fromName),
+        fromDesignation:     fromDesignation ? sanitizeInput(fromDesignation) : null,
+        fromDepartment:      fromDepartment  ? sanitizeInput(fromDepartment)  : null,
+        fromAddress:         fromAddress     ? sanitizeInput(fromAddress)     : null,
+        toName:              sanitizeInput(toName),
+        toDesignation:       toDesignation   ? sanitizeInput(toDesignation)   : null,
+        toDepartment:        toDepartment    ? sanitizeInput(toDepartment)    : null,
+        toAddress:           toAddress       ? sanitizeInput(toAddress)       : null,
+        letterDate:          letterDate      ? new Date(letterDate)           : new Date(),
+        dueDate:             dueDate         ? new Date(dueDate)              : null,
+        linkedPetitionId:    linkedPetitionId || null,
+        linkedWorkId:        linkedWorkId    || null,
+        fileUrl:             fileUrl         || null,
+        privateNotes:        privateNotes    ? sanitizeInput(privateNotes)    : null,
+        draftedById:         user.id,
+        draftedByName:       user.name,
+        fileNumber:          fileNumber          ? sanitizeInput(fileNumber)          : null,
+        eOfficeRef:          eOfficeRef          ? sanitizeInput(eOfficeRef)          : null,
+        endorsementText:     endorsementText     ? sanitizeMultiline(endorsementText) : null,
+        endorsedById:        endorsementText     ? user.id                            : null,
+        endorsedByName:      endorsementText     ? user.name                          : null,
+        endorsedAt:          endorsementText     ? new Date()                         : null,
+        currentlyWithName:   currentlyWithName   ? sanitizeInput(currentlyWithName)   : null,
+        currentlyWithDept:   currentlyWithDept   ? sanitizeInput(currentlyWithDept)   : null,
+        expectedReplyBy:     expectedReplyBy     ? new Date(expectedReplyBy)          : null,
+      },
+    })
+
+    await tx.letterTimeline.create({
+      data: {
+        letterId:        l.id,
+        toStatus:        "DRAFT",
+        actionTaken:     "Letter created / drafted",
+        performedByName: user.name,
+        performedByRole: user.role,
+      },
+    })
+
+    return l
   })
 
   await createAuditLog({ action: "CREATE", entityType: "LETTER", entityId: letter.id, userId: user.id, newValues: { letterNumber: letter.letterNumber, subject: letter.subject } })

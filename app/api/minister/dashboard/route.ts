@@ -2,7 +2,7 @@ export const dynamic = 'force-dynamic'
 
 import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
-import { getAuthUser, hasRole } from '@/lib/auth-middleware'
+import { getAuthUser, hasRole, stripPrivateFields } from '@/lib/auth-middleware'
 import { NextRequest } from 'next/server'
 
 export async function GET(req: NextRequest) {
@@ -25,12 +25,11 @@ export async function GET(req: NextRequest) {
       totalPetitions,
       overduePetitions,
       resolvedPetitions,
-      allWorks,
+      budgetAgg,          // replaces allWorks findMany — avoids OOM
       recentWorks,
       recentPetitions,
       leaders,
       mandals,
-      // New cross-module KPIs
       tasksOverdue,
       tasksUrgent,
       lettersOverdue,
@@ -48,9 +47,8 @@ export async function GET(req: NextRequest) {
       prisma.petitionRequest.count(),
       prisma.petitionRequest.count({ where: { isOverdue: true } }),
       prisma.petitionRequest.count({ where: { status: { in: ['SANCTIONED', 'RESOLVED'] } } }),
-      prisma.publicWork.findMany({
-        select: { sanctionedBudget: true, spentBudget: true },
-      }),
+      // Aggregate instead of findMany — safe at any scale
+      prisma.publicWork.aggregate({ _sum: { sanctionedBudget: true, spentBudget: true } }),
       prisma.publicWork.findMany({
         include: {
           requestedByLeader: true,
@@ -79,7 +77,6 @@ export async function GET(req: NextRequest) {
       prisma.mandal.findMany({
         include: { villages: true, works: true, petitions: true },
       }),
-      // Cross-module
       prisma.task.count({ where: { isOverdue: true, status: { notIn: ['COMPLETED', 'CANCELLED'] } } }),
       prisma.task.count({ where: { priority: 'URGENT', status: { in: ['OPEN', 'IN_PROGRESS'] } } }),
       prisma.letter.count({ where: { dueDate: { lt: now }, status: { notIn: ['FILED', 'CANCELLED', 'ACKNOWLEDGED'] } } }),
@@ -91,8 +88,11 @@ export async function GET(req: NextRequest) {
       prisma.partyWorker.count({ where: { status: 'ACTIVE' } }),
     ])
 
-    const totalSanctionedBudget = allWorks.reduce((acc, w) => acc + (w.sanctionedBudget || 0), 0)
-    const totalSpentBudget      = allWorks.reduce((acc, w) => acc + (w.spentBudget      || 0), 0)
+    const totalSanctionedBudget = budgetAgg._sum.sanctionedBudget ?? 0
+    const totalSpentBudget      = budgetAgg._sum.spentBudget      ?? 0
+
+    // Strip privateNotes from leaders for non-privileged roles (Rule 7)
+    const safeLeaders = leaders.map(l => stripPrivateFields(l as any, user))
 
     return NextResponse.json({
       success: true,
@@ -107,7 +107,6 @@ export async function GET(req: NextRequest) {
         totalSanctionedBudget,
         totalSpentBudget,
         totalLeaders:           leaders.length,
-        // Cross-module KPIs
         tasksOverdue,
         tasksUrgent,
         lettersOverdue,
@@ -120,7 +119,7 @@ export async function GET(req: NextRequest) {
       },
       recentProjects:   recentWorks,
       recentGrievances: recentPetitions,
-      leaders,
+      leaders:          safeLeaders,
       mandals,
     })
   } catch (error: any) {

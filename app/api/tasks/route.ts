@@ -44,12 +44,6 @@ export async function GET(req: NextRequest) {
   if (assignedToId) where.assignedToId = assignedToId
   if (overdue)     where.isOverdue   = true
 
-  // Auto-flag overdue tasks on read
-  await prisma.task.updateMany({
-    where: { dueDate: { lt: new Date() }, status: { notIn: ["COMPLETED", "CANCELLED"] }, isOverdue: false },
-    data: { isOverdue: true },
-  })
-
   const [total, tasks] = await Promise.all([
     prisma.task.count({ where }),
     prisma.task.findMany({
